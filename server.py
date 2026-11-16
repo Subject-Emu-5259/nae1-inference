@@ -154,7 +154,10 @@ def _load_mci_token():
 MCI_TOKEN = _load_mci_token()
 # Clean, typable id for the OpenAI-compatible API (the label above carries
 # spaces and parens, which clients would have to URL-encode everywhere).
-API_MODEL_ID = "nea1-v13.2"
+API_MODEL_ID = "nea1-v17"
+# Public id renamed 2026-11-16 (Dre's order); the old id stays accepted
+# as an alias so existing clients don't 404.
+API_MODEL_ID_LEGACY = "nea1-v13.2"
 STEP = 9250
 # 50-doc guardrail set (fluency_docs_20261017), n_ctx 512 — the only PPL
 # measured for this checkpoint; see the model card for the protocol note.
@@ -1636,7 +1639,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "data": [self._v1_model_object()]}, cors=True)
         if v1path.startswith("/v1/models/"):
             wanted = unquote(v1path[len("/v1/models/"):])
-            if wanted in (API_MODEL_ID, MODEL_LABEL):
+            if wanted in (API_MODEL_ID, API_MODEL_ID_LEGACY, MODEL_LABEL):
                 return self._json(200, self._v1_model_object(), cors=True)
             return self._v1_error(404, f"model not found: {wanted}",
                                   "model_not_found")
@@ -1754,9 +1757,12 @@ class Handler(BaseHTTPRequestHandler):
         the whole reply (SVC-P1-2).
         """
         wanted = req.get("model")
-        if wanted is not None and str(wanted) not in (API_MODEL_ID, MODEL_LABEL):
+        if wanted is not None and str(wanted) not in (API_MODEL_ID, API_MODEL_ID_LEGACY, MODEL_LABEL):
             return self._v1_error(404, f"model not found: {wanted}",
                                   "model_not_found")
+        # Completions echo the requested id (alias requests echo the
+        # alias); no model given echoes the canonical id.
+        echo_model = str(wanted) if wanted is not None else API_MODEL_ID
         raw_msgs = req.get("messages")
         if not isinstance(raw_msgs, list) or not raw_msgs:
             return self._v1_error(400, "messages required",
@@ -1774,7 +1780,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "invalid_request_error")
         if req.get("stream"):
             return self._v1_stream_live(convo, max_new, temperature,
-                                        top_p, rep, min_p, namespace)
+                                        top_p, rep, min_p, namespace,
+                                        echo_model)
         try:
             out = chat(convo, max_new, temperature, top_p,
                        rep_penalty=rep, min_p=min_p, namespace=namespace)
@@ -1792,7 +1799,7 @@ class Handler(BaseHTTPRequestHandler):
             "id": "chatcmpl-nea1-" + format(int(time.time()), "x"),
             "object": "chat.completion",
             "created": int(time.time()),
-            "model": API_MODEL_ID,
+            "model": echo_model,
             "choices": [{"index": 0,
                          "message": {"role": "assistant", "content": reply},
                          "finish_reason": "stop"}],
@@ -1805,7 +1812,7 @@ class Handler(BaseHTTPRequestHandler):
         }, cors=True)
 
     def _v1_stream_live(self, convo, max_new, temperature, top_p, rep,
-                        min_p, namespace=None):
+                        min_p, namespace=None, echo_model=None):
         """Incremental OpenAI-compatible SSE stream (SVC-P1-2).
 
         Headers go out first; chat(..., emit=...) drives the content
@@ -1823,6 +1830,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         cid = "chatcmpl-nea1-" + format(int(time.time()), "x")
         created = int(time.time())
+        model_id = echo_model or API_MODEL_ID
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -1844,7 +1852,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def chunk(delta, finish_reason):
             return {"id": cid, "object": "chat.completion.chunk",
-                    "created": created, "model": API_MODEL_ID,
+                    "created": created, "model": model_id,
                     "choices": [{"index": 0, "delta": delta,
                                  "finish_reason": finish_reason}]}
 
@@ -1900,7 +1908,7 @@ class Handler(BaseHTTPRequestHandler):
             prompt_tokens = count_tokens(render_prompt(convo))
             completion_tokens = count_tokens(state["sent"])
             frame({"id": cid, "object": "chat.completion.chunk",
-                   "created": created, "model": API_MODEL_ID,
+                   "created": created, "model": model_id,
                    "choices": [],
                    "usage": {"prompt_tokens": prompt_tokens,
                              "completion_tokens": completion_tokens,
