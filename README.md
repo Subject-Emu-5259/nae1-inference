@@ -39,7 +39,7 @@ is not running and the workspace is not pointed at it.
 | Endpoint | Auth | Notes |
 | --- | --- | --- |
 | `GET /health` | public | Health check; model facts JSON (`status`, `model`, `step`, `heldout_ppl`) |
-| `GET /v1/models` | public | OpenAI-shape model list (`nea1-v13.2` — the public model id) |
+| `GET /v1/models` | public | OpenAI-shape model list (`nea1-v17` — the public model id; `nea1-v13.2` stays accepted as an alias) |
 | `POST /chat` | `Authorization: Bearer $CHAT_TOKEN` | `{messages:[{role,content}], max_tokens?, temperature?, top_p?, namespace?}` → SSE stream of `data: {"text": <cumulative>, "done": bool}` lines ending `done: true, eos: true`. The stream opens with a `{"node": <name>}` frame and the done frame carries the serving `model` label. Runs the trained tool loop (max 3 rounds) |
 | `POST /v1/chat/completions` | Bearer `$CHAT_TOKEN` | OpenAI-compatible completions (streaming + non-streaming) |
 | `POST /generate` | Bearer `$CHAT_TOKEN` | `{prompt, max_tokens?\|max_new_tokens?, repetition_penalty?}` → `{text}` raw completion |

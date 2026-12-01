@@ -409,8 +409,31 @@ def _calc_format(value) -> str:
 # guarantee (the whole message must be one expression) is unchanged —
 # and anything unparseable still falls through to the model, fail-open.
 _DIRECT_ARITH_RE = re.compile(
-    r"^\s*(?:what\s+is|what's|calculate|work\s+out|compute)\s+"
+    r"^\s*(?:what\s+is|what's|whats|calculate|work\s+out|compute)\s+"
     r"(.+?)\s*\??\s*$", re.IGNORECASE)
+# Verb phrasings ("add 17 and 25", "subtract 5 from 17"): the opener
+# above can't see them, so they are rewritten to a symbol expression
+# BEFORE the strict validation below — the rewritten form still has
+# to pass every check (chars, parens, operator, trial parse), so a
+# malformed verb question falls through exactly like any other miss.
+_VERB_ARITH = [
+    (re.compile(r"^add\s+(.+?)\s+and\s+(.+?)\s*\??\s*$", re.IGNORECASE),
+     lambda a, b: "%s + %s" % (a, b)),
+    (re.compile(r"^sum\s+of\s+(.+?)\s+and\s+(.+?)\s*\??\s*$", re.IGNORECASE),
+     lambda a, b: "%s + %s" % (a, b)),
+    (re.compile(r"^subtract\s+(.+?)\s+from\s+(.+?)\s*\??\s*$", re.IGNORECASE),
+     lambda a, b: "%s - %s" % (b, a)),
+    (re.compile(r"^multiply\s+(.+?)\s+by\s+(.+?)\s*\??\s*$", re.IGNORECASE),
+     lambda a, b: "%s * %s" % (a, b)),
+    (re.compile(r"^divide\s+(.+?)\s+by\s+(.+?)\s*\??\s*$", re.IGNORECASE),
+     lambda a, b: "%s / %s" % (a, b)),
+]
+# A trailing equation marker ("17+25 = ?", "17+25 equals?") is the
+# question, not part of the expression — strip it before validation.
+# A proposed answer ("17+25 = 42") is NOT stripped: digits after the
+# "=" block the match, so statements stay on the model path.
+_TRAILING_EQ_RE = re.compile(r"\s*=\s*\??\s*$")
+_TRAILING_EQUALS_RE = re.compile(r"\s+equals\s*\??\s*$", re.IGNORECASE)
 _EXPR_CHARS_RE = re.compile(r"^[\d\s\.\+\-\*/%\(\)]+$")
 # Bare date shapes must NOT be read as arithmetic: a bare "2026-11-12"
 # is a date the user typed, not 2026 minus 11 minus 12. (With an opener
@@ -460,7 +483,14 @@ def _number_words_value(words):
 def _words_to_digits(text: str) -> str:
     """Replace maximal runs of number words with digits ('two hundred
     fifty' -> '250'). 'and' inside a run is skipped ('one hundred and
-    five' -> '105'); anything else ends the run."""
+    five' -> '105'); anything else ends the run. A hyphen joining two
+    number words is a space, not a minus ('twenty-five' -> 'twenty
+    five'); a hyphen between digits ('17-25') is untouched."""
+    _num = (r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+            r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
+            r"eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|"
+            r"eighty|ninety|hundred|thousand)")
+    text = re.sub(r"(?i)\b(" + _num + r")-(" + _num + r")\b", r"\1 \2", text)
     out = []
     run = []
 
@@ -492,11 +522,24 @@ def detect_direct_arithmetic(text: str):
     if not isinstance(text, str):
         return None
     t = text.strip()
-    m = _DIRECT_ARITH_RE.match(t)
-    bare = m is None
-    expr_raw = t if bare else m.group(1)
+    # Verb phrasings rewrite to a symbol expression first.
+    for pat, build in _VERB_ARITH:
+        vm = pat.match(t)
+        if vm:
+            expr_raw = build(vm.group(1), vm.group(2))
+            bare = False
+            m = None
+            break
+    else:
+        m = _DIRECT_ARITH_RE.match(t)
+        bare = m is None
+        expr_raw = t if bare else m.group(1)
     if bare and expr_raw.endswith("?"):
         expr_raw = expr_raw[:-1].rstrip()
+    # Trailing "= ?" / "=" / "equals ?" is the question mark of an
+    # equation, not part of the expression.
+    expr_raw = _TRAILING_EQ_RE.sub("", expr_raw)
+    expr_raw = _TRAILING_EQUALS_RE.sub("", expr_raw)
     # Bare date shapes are not arithmetic (see _BARE_DATE_RE).
     if bare and _BARE_DATE_RE.match(expr_raw.strip()):
         return None
@@ -504,6 +547,9 @@ def detect_direct_arithmetic(text: str):
     # then "negative N", then number words, then digit commas.
     expr = (expr_raw.replace("×", "*").replace("÷", "/")
             .replace("^", "**"))
+    # "x" between digits is multiplication ("8473x96" -> "8473 * 96").
+    # The digit guards keep algebra ("2x + 3") and words out.
+    expr = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " * ", expr, flags=re.IGNORECASE)
     for pat, sym in _WORD_OPS:
         expr = pat.sub(sym, expr)
     # "negative five" -> "- 5": keep the space so the "-" doesn't fuse
