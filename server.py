@@ -827,10 +827,16 @@ def detect_direct_date(text: str, messages=None):
 
     # Today: "what day is it?" / "what is the date?" / "whats todays date?"
     # ("what date is it today?" carries both "is it" AND "today".)
+    # "what today is" / "what is today" / "whats today" — the Dec 1
+    # Dre report: the bare "what today is" matched no date pattern
+    # anywhere and the model hallucinated a date. End-anchored so
+    # "what today is the plan" and "what is today in history" still
+    # fall through to the model.
     if re.match(r"^what(?:s| is)?(?: the)? (?:day|date)(?: is it)?(?: today)?\s*[?.!]*$",
                 t) or re.match(r"^what(?:s| is)? todays date\s*[?.!]*$", t) \
             or re.match(r"^todays date\s*[?.!]*$", t) \
-            or re.match(r"^what day is (?:it|today)\s*[?.!]*$", t):
+            or re.match(r"^what day is (?:it|today)\s*[?.!]*$", t) \
+            or re.match(r"^what(?:s| is)? today(?: is)?\s*[?.!]*$", t):
         return "Today is %s." % _fmt_date(today)
 
     return None
