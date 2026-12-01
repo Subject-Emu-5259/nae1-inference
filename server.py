@@ -733,6 +733,47 @@ _NUM_ALT = (r"\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|"
             r" seven| eight| nine)?|thirty(?: one)?")
 
 
+def _parse_countdown_date(s, today):
+    """Parse 'jan 1', 'january 1st', '1 jan', '1st of january', each
+    with an optional year ('jan 1 2027', 'jan 1, 2027') -> a
+    datetime.date, else None. No year: this year's date if it hasn't
+    passed, else next year's. An explicit year is used as given; a
+    past explicit-year date returns None (fail-open — the question is
+    odd, let the model answer it). An impossible date ('feb 30') or a
+    Feb 29 with no leap year in reach returns None."""
+    month_alt = "|".join(sorted(_MONTHS, key=len, reverse=True))
+    m = re.match(r"^(" + month_alt + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?"
+                 r"(?:\s*,?\s*(\d{4}))?$", s)
+    day_first = False
+    if not m:
+        m = re.match(r"^(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(" +
+                     month_alt + r")\.?(?:\s*,?\s*(\d{4}))?$", s)
+        day_first = True
+    if not m:
+        return None
+    if day_first:
+        day, month_name, year = int(m.group(1)), m.group(2), m.group(3)
+    else:
+        month_name, day, year = m.group(1), int(m.group(2)), m.group(3)
+    month = _MONTHS[month_name.lower()]
+    if year is not None:
+        try:
+            target = datetime.date(int(year), month, day)
+        except ValueError:
+            return None
+        return target if target >= today else None
+    try:
+        target = datetime.date(today.year, month, day)
+    except ValueError:
+        return None
+    if target < today:
+        try:
+            target = datetime.date(today.year + 1, month, day)
+        except ValueError:
+            return None
+    return target
+
+
 def detect_direct_date(text: str, messages=None):
     """Return the one-sentence answer if `text` is a single direct date
     question, else None. Strict by design, mirroring the §8 calc
@@ -747,6 +788,13 @@ def detect_direct_date(text: str, messages=None):
     # and "twenty one" behave the same).
     t = " ".join(text.split()).strip().lower().replace("'", "")
     t = t.replace("-", " ")
+    if not t:
+        return None
+    # A leading greeting ("hello what today is" — Dec 1 Dre report:
+    # the web chat answered it, but the backend is start-anchored and
+    # returned None). Strip one leading greeting word; "hello" alone
+    # strips to empty and still returns None below.
+    t = re.sub(r"^(?:hello|hi|hey|ok)[,!.? ]+", "", t)
     if not t:
         return None
 
@@ -824,6 +872,30 @@ def detect_direct_date(text: str, messages=None):
                 t) or re.match(r"^what(?:s| is| was)? yesterdays date\s*[?.!]*$", t) \
             or re.match(r"^what day was yesterday\s*[?.!]*$", t):
         return "Yesterday was %s." % _fmt_date(today - datetime.timedelta(days=1))
+
+    # Days until a date (Dec 1, Dre report): "how many days from now
+    # till jan 1" got "I don't know what day it is" from Nae2 — the
+    # phrasing matched no layer anywhere. Month-first ("jan 1",
+    # "january 1") or day-first ("1 jan", "1st january"), optional
+    # ordinal suffix and optional year. No year: this year's date if
+    # it hasn't passed, else next year's. An explicit year is used as
+    # given. The answer carries no weekday ("January 1, 2027", not
+    # "Thursday, January 1, 2027").
+    m = re.match(r"^how many days(?: from now)? (?:until|till|to|before) "
+                 r"(.+?)\s*[?.!]*$", t)
+    if not m:
+        m = re.match(r"^days (?:until|till|to) (.+?)\s*[?.!]*$", t)
+    if m:
+        target = _parse_countdown_date(m.group(1), today)
+        if target is not None:
+            n = (target - today).days
+            date_s = "%s %d, %d" % (_MONTH_NAMES[target.month],
+                                    target.day, target.year)
+            if n == 0:
+                return "%s is today." % date_s
+            if n == 1:
+                return "There is 1 day until %s." % date_s
+            return "There are %d days until %s." % (n, date_s)
 
     # Today: "what day is it?" / "what is the date?" / "whats todays date?"
     # ("what date is it today?" carries both "is it" AND "today".)

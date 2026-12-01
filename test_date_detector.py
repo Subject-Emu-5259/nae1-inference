@@ -67,6 +67,27 @@ DETECTS = [
      "September 1, 2025 is a Monday."),
     ("what date is it in two days?",
      "In two days it will be Thursday, December 3, 2026."),
+    # Days-until (Dec 1 Dre report: "how many days from now till jan 1"
+    # got "I don't know what day it is" from Nae2).
+    ("how many days until jan 1",
+     "There are 31 days until January 1, 2027."),
+    ("how many days from now till jan 1",
+     "There are 31 days until January 1, 2027."),
+    ("how many days till jan 1",
+     "There are 31 days until January 1, 2027."),
+    ("how many days until 1st january",
+     "There are 31 days until January 1, 2027."),
+    ("days until jan 1",
+     "There are 31 days until January 1, 2027."),
+    ("how many days until dec 25",
+     "There are 24 days until December 25, 2026."),
+    ("how many days until dec 1",
+     "December 1, 2026 is today."),
+    ("how many days until dec 2",
+     "There is 1 day until December 2, 2026."),
+    ("how many days until jan 1 2027",
+     "There are 31 days until January 1, 2027."),
+    ("hello what today is", WANT_TODAY),  # greeting prefix (Dec 1)
 ]
 
 for phrase, want in DETECTS:
@@ -81,6 +102,9 @@ MISSES = [
     "what time is it?",         # time, not date — the time layer's job
     "hello",
     "",
+    "how many days until the weekend",  # no parseable date
+    "how many days did it take",  # no preposition + date
+    "how many days until feb 30",  # impossible date: fail-open
 ]
 for phrase in MISSES:
     check("miss %r" % phrase, det(phrase, TODAY) is None,
