@@ -87,6 +87,17 @@ DETECTS = [
      "There is 1 day until December 2, 2026."),
     ("how many days until jan 1 2027",
      "There are 31 days until January 1, 2027."),
+    # Holidays (Wave 1 #11 audit): Christmas = Dec 25, New Year = Jan 1.
+    ("how many days until christmas",
+     "There are 24 days until December 25, 2026."),
+    ("how many days until christmas day",
+     "There are 24 days until December 25, 2026."),
+    ("days until new year",
+     "There are 31 days until January 1, 2027."),
+    ("how many days until new years day",
+     "There are 31 days until January 1, 2027."),
+    ("how many days until christmas 2027",
+     "There are 389 days until December 25, 2027."),
     ("hello what today is", WANT_TODAY),  # greeting prefix (Dec 1)
 ]
 
@@ -104,6 +115,8 @@ MISSES = [
     "",
     "how many days until the weekend",  # no parseable date
     "how many days did it take",  # no preposition + date
+    "how many days until feb 30",  # impossible date: fail-open
+    "how many days until easter",  # Wave 1 #11: only Christmas/New Year
     "how many days until feb 30",  # impossible date: fail-open
 ]
 for phrase in MISSES:

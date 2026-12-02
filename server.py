@@ -409,7 +409,7 @@ def _calc_format(value) -> str:
 # guarantee (the whole message must be one expression) is unchanged —
 # and anything unparseable still falls through to the model, fail-open.
 _DIRECT_ARITH_RE = re.compile(
-    r"^\s*(?:what\s+is|what's|whats|calculate|work\s+out|compute)\s+"
+    r"^\s*(?:what\s+is|what's|whats|how much is|calculate|work\s+out|compute)\s+"
     r"(.+?)\s*\??\s*$", re.IGNORECASE)
 # Verb phrasings ("add 17 and 25", "subtract 5 from 17"): the opener
 # above can't see them, so they are rewritten to a symbol expression
@@ -741,6 +741,31 @@ def _parse_countdown_date(s, today):
     past explicit-year date returns None (fail-open — the question is
     odd, let the model answer it). An impossible date ('feb 30') or a
     Feb 29 with no leap year in reach returns None."""
+    # Holidays (Wave 1 #11 audit): "christmas" / "christmas day" is Dec
+    # 25, "new year" / "new years day" is Jan 1. Only these two — anything
+    # else still falls through to the model. Input is already lowercased
+    # with apostrophes stripped by detect_direct_date.
+    hm = re.match(r"^(christmas(?: day)?|new years?(?: day)?)"
+                  r"(?:\s*,?\s*(\d{4}))?$", s)
+    if hm:
+        month, day = (12, 25) if hm.group(1).startswith("christmas") else (1, 1)
+        year = hm.group(2)
+        if year is not None:
+            try:
+                target = datetime.date(int(year), month, day)
+            except ValueError:
+                return None
+            return target if target >= today else None
+        try:
+            target = datetime.date(today.year, month, day)
+        except ValueError:
+            return None
+        if target < today:
+            try:
+                target = datetime.date(today.year + 1, month, day)
+            except ValueError:
+                return None
+        return target
     month_alt = "|".join(sorted(_MONTHS, key=len, reverse=True))
     m = re.match(r"^(" + month_alt + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?"
                  r"(?:\s*,?\s*(\d{4}))?$", s)
@@ -773,6 +798,44 @@ def _parse_countdown_date(s, today):
             return None
     return target
 
+
+# Identity lock (Wave 1 #12) — deterministic answers, same pattern as
+# the date layer: a direct identity question is answered without
+# generation, so the model can never improvise who it is or who made it.
+# "you" resolves to the current model; a named model ("who is NEA1")
+# answers for that model on either provider. A generic Ollama model has
+# no locked identity — "who are you" there falls through to the model.
+_IDENTITY_ANSWERS = {
+    "nae2": "I'm Nae2, built by NeuralAI — my creator is De'Andrew Harris.",
+    "nea1": "I'm NEA1, built from scratch by NeuralAI — my creator is De'Andrew Harris.",
+}
+_IDENTITY_YOU_RE = re.compile(
+    r"^(?:who are you|who (?:made|created|built) you"
+    r"|who is your (?:creator|maker)|what are you|who are u)\s*[?.!]*$")
+_IDENTITY_NAMED_RE = re.compile(
+    r"^(?:who is (nae2|nea1)|who (?:made|created|built) (nae2|nea1)"
+    r"|what is (nae2|nea1)|are you (nae2|nea1))\s*[?.!]*$")
+
+
+def _identity_answer(text, model):
+    """Deterministic identity answer for `text`, or None.
+
+    Pure function on the latest user message only. Strict by design:
+    the whole message must be one identity question — no prose, no
+    second clause. Fail-open: anything else returns None and the turn
+    goes to the model.
+    """
+    t = " ".join((text or "").split()).strip().lower().replace("'", "")
+    if not t or len(t) > 500:
+        return None
+    if _IDENTITY_YOU_RE.match(t):
+        subject = model
+    else:
+        m = _IDENTITY_NAMED_RE.match(t)
+        if not m:
+            return None
+        subject = next(g for g in m.groups() if g is not None)
+    return _IDENTITY_ANSWERS.get(subject)
 
 def detect_direct_date(text: str, messages=None):
     """Return the one-sentence answer if `text` is a single direct date
@@ -1539,6 +1602,25 @@ def chat(messages: list[dict], max_new: int, temperature: float,
                                     "arg": messages[-1].get("content", "").strip(),
                                     "deterministic": True}],
                     "transcript": prompt + date_reply,
+                    "truncated": False}
+    # Deterministic identity layer (Wave 1 #12): a direct identity
+    # question as the last user message is answered without generation.
+    # Same fail-open shape as the calc/date hooks above. "you" resolves
+    # to NEA1 here (this backend serves NEA1); a named Nae2 question
+    # still answers for Nae2.
+    if messages and messages[-1].get("role") == "user":
+        try:
+            identity_reply = _identity_answer(
+                messages[-1].get("content", ""), "nea1")
+        except Exception:
+            identity_reply = None
+        if identity_reply is not None:
+            prompt = render_prompt(messages)
+            return {"reply": identity_reply,
+                    "tool_calls": [{"tool": "identity",
+                                    "arg": messages[-1].get("content", "").strip(),
+                                    "deterministic": True}],
+                    "transcript": prompt + identity_reply,
                     "truncated": False}
     # MIND-1 recall: after the deterministic hooks (calc/date answers
     # need no memory), before generation. The recalled memories are

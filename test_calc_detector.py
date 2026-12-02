@@ -51,6 +51,8 @@ DETECTS = [
     ("calculate 17+25", "17+25", "42"),
     ("compute 17+25", "17+25", "42"),
     ("work out 17+25", "17+25", "42"),
+    ("how much is 17+25", "17+25", "42"),  # Wave 1 #11: how-much-is opener
+    ("how much is 12 + 30", "12 + 30", "42"),
     ("17+25 = ?", "17+25", "42"),           # v79: trailing equation marker
     ("17 + 25 = ?", "17 + 25", "42"),
     ("17+25=", "17+25", "42"),
@@ -100,6 +102,8 @@ MISSES = [
     "2x + 3",              # algebra, not arithmetic
     "solve 2x + 3 = 7",
     "add 17",              # verb form missing its second operand
+    "how much is it",      # Wave 1 #11: opener with no expression
+    "how much is a coffee",
     "hello",
     "17+25 apples",        # prose after the expression
     "what is the weather?",
