@@ -837,6 +837,264 @@ def _identity_answer(text, model):
         subject = next(g for g in m.groups() if g is not None)
     return _IDENTITY_ANSWERS.get(subject)
 
+
+# ------------------------------------------------------- deterministic weather
+# Wave 3 #9 (2026-12-01): a direct weather question is answered from a
+# live Open-Meteo fetch (geocoding + forecast — free, no key), never
+# from the model's weights. Same fail-open shape as the calc/date
+# hooks: any detection, geocode, or fetch failure returns None and the
+# turn goes to the model. The answer names its source and fetch time.
+_WEATHER_CITY_STOP = {
+    "fall", "winter", "spring", "summer", "the fall", "the winter",
+    "the spring", "the summer", "the morning", "the evening",
+    "the future", "the weekend", "my area", "here", "there",
+    "outside", "my city", "my town",
+}
+_WEATHER_CODES = {
+    0: "clear sky", 1: "mainly clear", 2: "partly cloudy",
+    3: "overcast", 45: "foggy", 48: "foggy", 51: "light drizzle",
+    53: "drizzle", 55: "drizzle", 56: "freezing drizzle",
+    57: "freezing drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
+    66: "freezing rain", 67: "freezing rain", 71: "light snow",
+    73: "snow", 75: "heavy snow", 77: "snow grains",
+    80: "light rain showers", 81: "rain showers", 82: "violent rain showers",
+    85: "snow showers", 86: "snow showers", 95: "thunderstorm",
+    96: "thunderstorm with hail", 99: "thunderstorm with hail",
+}
+_WEATHER_PATTERNS = (
+    # whats the weather (in X)? / hows the weather (in X)?
+    (re.compile(r"^(?:whats|what is|how is|hows) the weather"
+                r"(?: forecast)?(?: in (.+))?\s*[?.!]*$", re.I), 1),
+    # weather (in X)? / weather forecast (in|for X)?
+    (re.compile(r"^weather(?: forecast)?(?: in (.+)| for (.+))?"
+                r"\s*[?.!]*$", re.I), 1),
+    # check the weather (in X)?
+    (re.compile(r"^check the weather(?: in (.+))?\s*[?.!]*$", re.I), 1),
+    # whats the temperature (in X)?
+    (re.compile(r"^(?:whats|what is) the (?:temperature|temp)"
+                r"(?: in (.+))?\s*[?.!]*$", re.I), 1),
+    # will it rain (tomorrow)? (in X)? / is it going to rain (in X)?
+    (re.compile(r"^(?:will it rain|is it going to rain|is it raining)"
+                r"(?: (?:today|tomorrow))?(?: in (.+?))?"
+                r"(?: (?:today|tomorrow))?\s*[?.!]*$", re.I), 1),
+    # whats the forecast (in|for X)?
+    (re.compile(r"^(?:whats|what is) the (?:weather )?forecast"
+                r"(?: in (.+)| for (.+))?\s*[?.!]*$", re.I), 1),
+)
+
+
+def _clean_weather_city(raw):
+    """A geocodable city name from a captured tail, or None. Strips a
+    trailing today/tomorrow, a leading article, and rejects season
+    words ("in the fall") and anything that is not a plausible place
+    name — a rejected tail means 'not a weather question', never a
+    guessed city."""
+    c = " ".join((raw or "").split()).strip().rstrip("?.!,").strip()
+    c = re.sub(r"\s+(today|tomorrow|this week|right now)$", "", c,
+               flags=re.I).strip()
+    c = re.sub(r"^(the|a|an)\s+", "", c, flags=re.I).strip()
+    if not c or len(c) > 80:
+        return None
+    if not re.fullmatch(r"[A-Za-z][A-Za-z\s',.\-]+", c):
+        return None
+    if c.lower() in _WEATHER_CITY_STOP:
+        return None
+    if re.search(r"\b(weather|forecast|rain|raining|temperature|"
+                 r"today|tomorrow)\b", c, re.I):
+        return None
+    return c
+
+
+def detect_weather(text):
+    """A weather question's city, '' when no city was named, or None
+    when the message is not a weather question. Strict by design: the
+    whole message must be one weather question — 'how do I make a
+    weather app' and 'the weather is nice today' return None."""
+    t = " ".join((text or "").split()).strip()
+    if not t or len(t) > 500:
+        return None
+    # Match case-insensitively against the original-case text
+    # (apostrophes stripped): the captured city keeps the case the
+    # user typed — "Memphis", not "memphis".
+    t2 = t.replace("'", "")
+    for pat, _group in _WEATHER_PATTERNS:
+        m = pat.match(t2)
+        if not m:
+            continue
+        raw = next((g for g in m.groups() if g is not None), None)
+        if raw is None:
+            return ""
+        city = _clean_weather_city(raw)
+        if city is None:
+            return None
+        return city
+    return None
+
+
+def _open_meteo_get(url, timeout=10):
+    """One Open-Meteo GET -> parsed JSON, or None on any failure.
+    No key, no auth, nothing logged."""
+    try:
+        req = urllib.request.Request(
+            url, headers={"Accept": "application/json",
+                          "User-Agent": "NeuralAI/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
+def fetch_weather(city):
+    """Live Open-Meteo lookup for `city`: geocode (first, most
+    populous match) then current + 3-day forecast. Returns a plain
+    dict of facts, or None when the place is unknown or the fetch
+    fails — the caller fails open to the model, never a guess."""
+    try:
+        geo = _open_meteo_get(
+            "https://geocoding-api.open-meteo.com/v1/search?name="
+            + urllib.parse.quote(city)
+            + "&count=5&language=en&format=json")
+        results = (geo or {}).get("results") or []
+        if not results:
+            return None
+        place = results[0]
+        lat, lon = place.get("latitude"), place.get("longitude")
+        tz = place.get("timezone") or "UTC"
+        if lat is None or lon is None:
+            return None
+        fc = _open_meteo_get(
+            "https://api.open-meteo.com/v1/forecast?latitude=%s"
+            "&longitude=%s&current=temperature_2m,"
+            "relative_humidity_2m,apparent_temperature,weather_code,"
+            "wind_speed_10m&daily=weather_code,temperature_2m_max,"
+            "temperature_2m_min,precipitation_probability_max"
+            "&temperature_unit=fahrenheit&wind_speed_unit=mph"
+            "&timezone=%s&forecast_days=3"
+            % (lat, lon, urllib.parse.quote(tz)))
+        cur = (fc or {}).get("current") or {}
+        if "temperature_2m" not in cur:
+            return None
+        daily = (fc or {}).get("daily") or {}
+        days = daily.get("time") or []
+        def _at(key, i):
+            vals = daily.get(key) or []
+            return vals[i] if i < len(vals) else None
+        fetched_at = time.strftime("%I:%M %p", time.localtime())
+        return {
+            "ok": True, "city": place.get("name") or city,
+            "admin1": place.get("admin1") or "",
+            "country": place.get("country") or "",
+            "temp": cur.get("temperature_2m"),
+            "feels_like": cur.get("apparent_temperature"),
+            "humidity": cur.get("relative_humidity_2m"),
+            "wind": cur.get("wind_speed_10m"),
+            "code": cur.get("weather_code"),
+            "today_high": _at("temperature_2m_max", 0),
+            "today_low": _at("temperature_2m_min", 0),
+            "tom_high": _at("temperature_2m_max", 1),
+            "tom_low": _at("temperature_2m_min", 1),
+            "tom_rain": _at("precipitation_probability_max", 1),
+            "fetched_at": fetched_at,
+        }
+    except Exception:
+        return None
+
+
+def format_weather(data):
+    """One sourced answer from a fetch_weather dict. Numbers are the
+    fetched ones — nothing here is computed or rounded beyond the
+    API's own values."""
+    place = data["city"]
+    if data.get("admin1"):
+        place += ", " + data["admin1"]
+    if data.get("country"):
+        place += ", " + data["country"]
+    cond = _WEATHER_CODES.get(data.get("code"), "")
+    out = "It's %s°F in %s right now" % (
+        ("%g" % data["temp"]) if isinstance(data["temp"], float)
+        else data["temp"], place)
+    if data.get("feels_like") is not None:
+        out += " (feels like %s°F" % (
+            ("%g" % data["feels_like"])
+            if isinstance(data["feels_like"], float)
+            else data["feels_like"]) + ")"
+    out += " — %s." % cond if cond else "."
+    bits = []
+    if data.get("wind") is not None:
+        bits.append("Wind %s mph" % (
+            ("%g" % data["wind"]) if isinstance(data["wind"], float)
+            else data["wind"]))
+    if data.get("humidity") is not None:
+        bits.append("humidity %s%%" % data["humidity"])
+    if bits:
+        out += " " + ", ".join(bits) + "."
+    if data.get("today_high") is not None \
+            and data.get("today_low") is not None:
+        out += " Today: high %s°F, low %s°F." % (
+            ("%g" % data["today_high"])
+            if isinstance(data["today_high"], float)
+            else data["today_high"],
+            ("%g" % data["today_low"])
+            if isinstance(data["today_low"], float)
+            else data["today_low"])
+    if data.get("tom_high") is not None \
+            and data.get("tom_low") is not None:
+        out += " Tomorrow: high %s°F, low %s°F" % (
+            ("%g" % data["tom_high"])
+            if isinstance(data["tom_high"], float)
+            else data["tom_high"],
+            ("%g" % data["tom_low"])
+            if isinstance(data["tom_low"], float)
+            else data["tom_low"])
+        if data.get("tom_rain") is not None:
+            out += ", %s%% chance of rain" % data["tom_rain"]
+        out += "."
+    out += " Source: Open-Meteo, fetched %s." % data["fetched_at"]
+    return out
+
+
+def weather_answer(text):
+    """Deterministic weather reply for `text`, or None. A question
+    with no city asks which city instead of guessing one; an unknown
+    place says so; a failed fetch returns None (fail-open to the
+    model)."""
+    try:
+        city = detect_weather(text)
+    except Exception:
+        return None
+    if city is None:
+        return None
+    if city == "":
+        return ("Which city? Tell me a place and I'll check the live "
+                "weather for it — I don't guess a location.")
+    try:
+        data = fetch_weather(city)
+    except Exception:
+        return None
+    if data is None:
+        # Distinguish "no such place" from "fetch failed": a second
+        # geocode-only probe is one cheap call, and the honest answer
+        # differs. A failed probe fails open to the model.
+        try:
+            geo = _open_meteo_get(
+                "https://geocoding-api.open-meteo.com/v1/search?name="
+                + urllib.parse.quote(city)
+                + "&count=1&language=en&format=json")
+        except Exception:
+            return None
+        if geo is not None and not ((geo or {}).get("results") or []):
+            return ("I couldn't find a place called %s — check the "
+                    "spelling and try again." % city)
+        return None
+    try:
+        return format_weather(data)
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------- end deterministic weather
+
+
 def detect_direct_date(text: str, messages=None):
     """Return the one-sentence answer if `text` is a single direct date
     question, else None. Strict by design, mirroring the §8 calc
@@ -1621,6 +1879,23 @@ def chat(messages: list[dict], max_new: int, temperature: float,
                                     "arg": messages[-1].get("content", "").strip(),
                                     "deterministic": True}],
                     "transcript": prompt + identity_reply,
+                    "truncated": False}
+    # Deterministic weather layer (Wave 3 #9): a direct weather
+    # question as the last user message is answered from a live
+    # Open-Meteo fetch, never from the model's weights. Same fail-open
+    # shape as the calc/date/identity hooks above.
+    if messages and messages[-1].get("role") == "user":
+        try:
+            weather_reply = weather_answer(messages[-1].get("content", ""))
+        except Exception:
+            weather_reply = None
+        if weather_reply is not None:
+            prompt = render_prompt(messages)
+            return {"reply": weather_reply,
+                    "tool_calls": [{"tool": "weather",
+                                    "arg": messages[-1].get("content", "").strip(),
+                                    "deterministic": True}],
+                    "transcript": prompt + weather_reply,
                     "truncated": False}
     # MIND-1 recall: after the deterministic hooks (calc/date answers
     # need no memory), before generation. The recalled memories are
