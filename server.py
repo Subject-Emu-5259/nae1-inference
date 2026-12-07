@@ -1218,6 +1218,15 @@ def detect_direct_date(text: str, messages=None):
                 return "There is 1 day until %s." % date_s
             return "There are %d days until %s." % (n, date_s)
 
+    # Weekday of today: "what day of the week is it?" / "what weekday
+    # is it?" — the explicit-date branch above needs a date shape, so
+    # these fell through to the model, which guessed the weekday.
+    # Answer with the full today line: it carries the weekday and
+    # matches the "what day is it?" answer.
+    if re.match(r"^what (?:day of the week|weekday) is (?:it|today)\s*[?.!]*$",
+                t):
+        return "Today is %s." % _fmt_date(today)
+
     # Today: "what day is it?" / "what is the date?" / "whats todays date?"
     # ("what date is it today?" carries both "is it" AND "today".)
     # "what today is" / "what is today" / "whats today" — the Dec 1
@@ -1233,6 +1242,67 @@ def detect_direct_date(text: str, messages=None):
         return "Today is %s." % _fmt_date(today)
 
     return None
+
+_TIME_RE = re.compile(r"the current time is (\d{1,2}):(\d{2})\s*(am|pm)",
+                      re.IGNORECASE)
+
+
+def _now_from_messages(messages):
+    """'Now' from a caller-supplied time. Only system messages count,
+    and only a 'The current time is H:MM AM/PM' line — the same line
+    the desktop grounding supplies, so the answer uses the user's
+    clock, not the server's. A user message mentioning a time must
+    never be read as now. The FIRST (newest) system message carrying
+    a time decides; anything else falls back to the server's local
+    clock. Returns (hour, minute) in 24h, or None."""
+    for m in reversed(messages or []):
+        if not isinstance(m, dict) or m.get("role") != "system":
+            continue
+        content = m.get("content", "")
+        if not isinstance(content, str) or not content:
+            continue
+        tm = _TIME_RE.search(content)
+        if tm:
+            hour = int(tm.group(1)) % 12
+            if tm.group(3).lower() == "pm":
+                hour += 12
+            return (hour, int(tm.group(2)))
+    return None
+
+
+def detect_direct_time(text: str, messages=None):
+    """Return the one-sentence answer if `text` is a single direct time
+    question, else None. Same strict shape as detect_direct_date: the
+    whole message must be one question — no prose, no second clause.
+    Anything else -> None and the caller uses the model path. The clock
+    is the caller's system message when present ("The current time is
+    H:MM AM/PM"), else the server's local clock — the same fallback
+    the date layer makes (SVC-P1-5: the host TZ is logged at startup).
+    "What time is it in Chicago?" is NOT covered: a city needs a tz
+    lookup, so it falls through to the model rather than answering
+    wrong."""
+    if not isinstance(text, str):
+        return None
+    t = " ".join(text.split()).strip().lower().replace("'", "")
+    t = t.replace("-", " ")
+    if not t:
+        return None
+    t = re.sub(r"^(?:hello|hi|hey|ok)[,!.? ]+", "", t)
+    if not t:
+        return None
+    if not (re.match(r"^what(?:s| is)?(?: the)? time(?: is it)?(?: now| right now)?\s*[?.!]*$",
+                     t)
+            or re.match(r"^(?:tell|give|show)(?: me)? the time\s*[?.!]*$", t)
+            or re.match(r"^what(?:s| is)? the current time\s*[?.!]*$", t)
+            or re.match(r"^current time\s*[?.!]*$", t)):
+        return None
+    now = _now_from_messages(messages)
+    if now is None:
+        lt = time.localtime()
+        now = (lt.tm_hour, lt.tm_min)
+    hour, minute = now
+    return "The current time is %d:%02d %s." % (
+        hour % 12 or 12, minute, "AM" if hour < 12 else "PM")
 
 
 def exec_tool(name: str, arg: str):
@@ -1625,12 +1695,33 @@ def _looks_secret(text: str) -> bool:
     return any(rx.search(text) for rx in _SECRET_RES)
 
 
+_INTRO_NAME_RE = re.compile(
+    r"^I am ([A-Z][A-Za-z']*(?: [A-Z][A-Za-z']*){0,2})[.!?]?$")
+
+
+def _intro_name(text: str) -> str | None:
+    """The name in a bare self-introduction ("I am DeAndrew Harris"), or
+    None. Case-sensitive on purpose: "I am happy" / "I am testing you"
+    are states, not names — only capitalized words count. Kept in sync
+    with neuralai-workspace/server.py."""
+    t = " ".join((text or "").split()).strip()
+    if not t or len(t) > 60:
+        return None
+    m = _INTRO_NAME_RE.match(t)
+    return m.group(1).strip() if m else None
+
+
 def _extract_memories(user_text: str) -> list[tuple[str, float, list[str]]]:
     """Deterministic fact extraction for the remember policy. Returns
     up to 3 (text, importance, tags) candidates, deduplicated. Pure
     function — unit-tested in test_mind.py."""
     if not user_text or len(user_text) > 2000:
         return []
+    # A bare self-introduction is an identity fact, stored in the same
+    # normalized form as "my name is X" so recall finds it either way.
+    intro = _intro_name(user_text)
+    if intro is not None:
+        return [("my name is " + intro, 0.9, ["identity"])]
     found = []
     seen = set()
     for rx, importance, tags in _MIND_PATTERNS:
@@ -1860,6 +1951,27 @@ def chat(messages: list[dict], max_new: int, temperature: float,
                                     "arg": messages[-1].get("content", "").strip(),
                                     "deterministic": True}],
                     "transcript": prompt + date_reply,
+                    "truncated": False}
+    # Deterministic time layer (2026-12-07, v19 tomorrow fix): a direct
+    # time question as the last user message is answered without
+    # generation. Same fail-open shape as the calc/date hooks above;
+    # the clock comes from the caller's system message when present
+    # ("The current time is H:MM AM/PM"), else the server's local
+    # clock. Time had no working path for Nae1 anywhere until this
+    # hook — every "what time is it?" fell through to the model.
+    if messages and messages[-1].get("role") == "user":
+        try:
+            time_reply = detect_direct_time(messages[-1].get("content", ""),
+                                            messages)
+        except Exception:
+            time_reply = None
+        if time_reply is not None:
+            prompt = render_prompt(messages)
+            return {"reply": time_reply,
+                    "tool_calls": [{"tool": "time",
+                                    "arg": messages[-1].get("content", "").strip(),
+                                    "deterministic": True}],
+                    "transcript": prompt + time_reply,
                     "truncated": False}
     # Deterministic identity layer (Wave 1 #12): a direct identity
     # question as the last user message is answered without generation.
