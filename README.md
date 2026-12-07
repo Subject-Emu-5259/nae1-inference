@@ -16,10 +16,10 @@ repo.
 
 ## What it serves
 
-- Checkpoint: `sft_v17_lora_step9250_bf16/` from
+- Checkpoint: `sft_v19_lora_step4600_bf16/` from
   [Subject-Emu-5259/NeuralAI-Nae1](https://huggingface.co/Subject-Emu-5259/NeuralAI-Nae1)
-  (bf16 serving copy of the gated release; golden-40 35.5/40 PASS,
-  tool calls 39/40, grounded answers 32/40, guardrail PPL 50.49 on
+  (bf16 serving copy; golden-40 35.5/40,
+  tool calls 40/40, grounded answers 31/40, guardrail PPL 50.68 on
   the 50-doc set)
 - Engine: native PyTorch `Nae1ForCausalLM`, bf16, CPU
 - Downloads the checkpoint from Hugging Face at boot into `model_cache/`

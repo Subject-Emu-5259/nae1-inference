@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NeuralAI — Nae1 inference service (rebuilt 2026-10-21 for the SFT v8 release).
 
-Serves the SFT v17 LoRA assistant checkpoint (step-9250, adapters merged)
+Serves the SFT v19 sysrole-patch checkpoint (step-4600, adapters merged)
 natively in PyTorch bf16
 on CPU. Endpoints:
 
@@ -75,7 +75,7 @@ CHAT_TOKEN = os.environ.get("CHAT_TOKEN", "")
 DIAG_KEY = os.environ.get("DIAG_KEY", "")
 MODEL_DIR = os.environ.get("MODEL_DIR", "")  # local override (tests)
 HF_REPO = os.environ.get("HF_REPO", "Subject-Emu-5259/NeuralAI-Nae1")
-HF_SUBDIR = os.environ.get("HF_SUBDIR", "sft_v17_lora_step9250_bf16")
+HF_SUBDIR = os.environ.get("HF_SUBDIR", "sft_v19_lora_step4600_bf16")
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(HERE / "data")))
 EOS_ID = 3
 N_CTX = 2048
@@ -92,7 +92,7 @@ MAX_FETCH_TOKENS = 500  # SVC-P2-11: fetch gets a bigger window than the
 # harness calls them directly, and removing the handlers would break
 # it. The model is offered only fetch + calc.
 TOOLS = ("fetch", "calc")
-MODEL_LABEL = "nae1-sft-v17-lora-step9250 (bf16)"
+MODEL_LABEL = "nae1-sft-v19-lora-step4600 (bf16)"
 # OBS-1 (2026-11-12): serving observability — every chat reply says which
 # node answered and which model served, so a swap can be verified from the
 # VM without Dre's Mac. The node name comes from env NEA1_NODE_NAME (set
@@ -154,14 +154,15 @@ def _load_mci_token():
 MCI_TOKEN = _load_mci_token()
 # Clean, typable id for the OpenAI-compatible API (the label above carries
 # spaces and parens, which clients would have to URL-encode everywhere).
-API_MODEL_ID = "nea1-v17"
-# Public id renamed 2026-11-16 (Dre's order); the old id stays accepted
-# as an alias so existing clients don't 404.
-API_MODEL_ID_LEGACY = "nea1-v13.2"
-STEP = 9250
+API_MODEL_ID = "nea1-v19"
+# Public id renamed 2026-12-07 for the v19 ship; both old ids stay
+# accepted as aliases so existing clients don't 404.
+API_MODEL_ID_LEGACY = "nea1-v17"
+API_MODEL_ID_LEGACY2 = "nea1-v13.2"
+STEP = 4600
 # 50-doc guardrail set (fluency_docs_20261017), n_ctx 512 — the only PPL
 # measured for this checkpoint; see the model card for the protocol note.
-GUARDRAIL_PPL = 50.49
+GUARDRAIL_PPL = 50.68
 # Device/dtype are env-driven: Render keeps the defaults (cpu, bfloat16);
 # the Modal deployment sets DEVICE=cuda, DTYPE=float32 (T4 has no bf16
 # tensor cores; a 100M model in fp32 is still far faster than needed).
@@ -2232,7 +2233,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "data": [self._v1_model_object()]}, cors=True)
         if v1path.startswith("/v1/models/"):
             wanted = unquote(v1path[len("/v1/models/"):])
-            if wanted in (API_MODEL_ID, API_MODEL_ID_LEGACY, MODEL_LABEL):
+            if wanted in (API_MODEL_ID, API_MODEL_ID_LEGACY, API_MODEL_ID_LEGACY2,
+                    MODEL_LABEL):
                 return self._json(200, self._v1_model_object(), cors=True)
             return self._v1_error(404, f"model not found: {wanted}",
                                   "model_not_found")
@@ -2350,7 +2352,8 @@ class Handler(BaseHTTPRequestHandler):
         the whole reply (SVC-P1-2).
         """
         wanted = req.get("model")
-        if wanted is not None and str(wanted) not in (API_MODEL_ID, API_MODEL_ID_LEGACY, MODEL_LABEL):
+        if wanted is not None and str(wanted) not in (API_MODEL_ID, API_MODEL_ID_LEGACY,
+                                                API_MODEL_ID_LEGACY2, MODEL_LABEL):
             return self._v1_error(404, f"model not found: {wanted}",
                                   "model_not_found")
         # Completions echo the requested id (alias requests echo the
