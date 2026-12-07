@@ -75,6 +75,21 @@ DETECTS = [
     ("8473X96", "8473 * 96", "813408"),
     ("8473 * 96", "8473 * 96", "813408"),
     ("8473 times 96", "8473 * 96", "813408"),
+    ("291 times 64", "291 * 64", "18624"),   # 2026-12-07: reported phrase
+    ("291 × 64", "291 * 64", "18624"),       # 2026-12-07: symbol forms
+    ("291 ÷ 64", "291 / 64", "4.546875"),
+    ("291 over 64", "291 / 64", "4.546875"),  # 2026-12-07: new word forms
+    ("what is 291 over 64?", "291 / 64", "4.546875"),
+    ("8473 over 96", "8473 / 96", "88.26041667"),
+    ("291 add 64", "291 + 64", "355"),
+    ("291 subtract 64", "291 - 64", "227"),
+    ("291 divide 64", "291 / 64", "4.546875"),
+    ("291 multiply 64", "291 * 64", "18624"),
+    ("what is 291 multiply 64?", "291 * 64", "18624"),
+    ("291 plus 64", "291 + 64", "355"),
+    ("291 minus 64", "291 - 64", "227"),
+    ("291 divided by 64", "291 / 64", "4.546875"),
+    ("291 multiplied by 64", "291 * 64", "18624"),
     ("8473*96 = ?", "8473*96", "813408"),
     ("17+25.", "17+25", "42"),
     ("Calculate 17+25.", "17+25", "42"),
@@ -106,6 +121,11 @@ MISSES = [
     "how much is a coffee",
     "hello",
     "17+25 apples",        # prose after the expression
+    "add 64",              # 2026-12-07: new word op, still a fragment
+    "291 over",            # trailing operator
+    "over 64",             # leading operator
+    "291 plus",            # trailing operator
+    "multiply 64",         # verb form missing its operand
     "what is the weather?",
     "17 + 25 and then what?",
     "",

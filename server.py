@@ -403,7 +403,8 @@ def _calc_format(value) -> str:
 # operators ("8473 times 96") — both fell through to the model, which
 # answers wrong with confidence (verified: "8473 - 96 = 120"). The
 # detector now also accepts a bare expression (no opener) and word
-# operators (times/plus/minus/divided by/multiplied by), plus digit
+# operators (times/plus/minus/divided by/multiplied by/over/add/
+# subtract/divide/multiply), plus digit
 # commas ("1,000 + 2"), ^/×/÷ symbols, and word numbers ("two plus
 # two"). Normalization turns every accepted form into the same pure
 # symbol expression the old regex validated, so the strictness
@@ -448,6 +449,17 @@ _WORD_OPS = [
     (re.compile(r"\btimes\b", re.IGNORECASE), "*"),
     (re.compile(r"\bplus\b", re.IGNORECASE), "+"),
     (re.compile(r"\bminus\b", re.IGNORECASE), "-"),
+    # 2026-12-07 (calc word-form gap): bare infix word operators the
+    # detector used to miss — "291 over 64", "291 add 64", "291
+    # subtract 64", "291 divide 64", "291 multiply 64" all fell
+    # through to the model. Same fail-open shape: the whole message
+    # must still be one expression, so these words only fire inside
+    # a bare arithmetic question. Two-word forms stay first.
+    (re.compile(r"\bover\b", re.IGNORECASE), "/"),
+    (re.compile(r"\badd\b", re.IGNORECASE), "+"),
+    (re.compile(r"\bsubtract\b", re.IGNORECASE), "-"),
+    (re.compile(r"\bdivide\b", re.IGNORECASE), "/"),
+    (re.compile(r"\bmultiply\b", re.IGNORECASE), "*"),
 ]
 _NUM_WORD_ONES = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
